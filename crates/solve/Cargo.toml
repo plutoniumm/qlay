@@ -1,0 +1,10 @@
+[package]
+name = "qlay-solve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qlay-core.workspace = true
+rayon.workspace = true
+faer.workspace = true

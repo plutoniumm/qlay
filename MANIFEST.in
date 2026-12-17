@@ -1,0 +1,4 @@
+# what an sdist needs to build the core: the whole Rust workspace
+include Cargo.toml Cargo.lock rustfmt.toml readme.md LICENSE
+graft crates
+global-exclude *.py[cod] .DS_Store

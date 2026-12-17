@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# tools/build/build: every wheel into wheelhouse/ and the sdist into dist/, built from a clean copy of HEAD (committed
+# files only). Each wheel and the sdist is checked for the build machine's paths. Then the sdist and each wheel that can
+# run here are installed in new environments and tested. Nothing is uploaded.
+# Windows needs llvm-mingw in $ROOT/.llvm-mingw or in LLVM_MINGW. Linux needs a container engine (docker or podman).
+# It installs nothing outside its own temporary environment and changes no toolchain: it prints what to run.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+command -v cargo >/dev/null && command -v uv >/dev/null || { echo "needs cargo and uv on PATH" >&2; exit 1; }
+MINGW="${LLVM_MINGW:-$ROOT/.llvm-mingw}/bin"
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+SRC="$TMP/src"; mkdir "$SRC"
+git archive HEAD | tar -x -C "$SRC" # no untracked file (the stand-in core, a stale build) can get in
+export PATH="$HOME/.cargo/bin:$PATH" # rustup's cargo, which has the cross targets, not a package manager's
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/wheels}" PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1
+
+# the build's own environment
+uv venv -q --python 3.11 "$TMP/venv"
+uv pip install -q --python "$TMP/venv/bin/python" setuptools setuptools-rust wheel
+export PATH="$TMP/venv/bin:$PATH"
+
+# the newest rustc any crate asks for
+need=$(cd "$SRC" && cargo metadata --format-version 1 | python -c 'import json,sys; print(max((p["rust_version"] for p in json.load(sys.stdin)["packages"] if p["rust_version"]), key=lambda v: [int(x) for x in v.split(".")]))')
+have=$(rustc -V | cut -d" " -f2)
+[ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -1)" = "$need" ] || { echo "rustc $need or newer is needed, found $have: update it yourself" >&2; exit 1; }
+for t in x86_64-apple-darwin x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm; do
+  rustup target list --installed | grep -qx "$t" || { echo "missing target: run  rustup target add $t" >&2; exit 1; }
+done
+
+# no path of this machine in a binary: the home folder (cargo home, rustup) and the build folders
+REMAP="--remap-path-prefix=$HOME=~ --remap-path-prefix=$ROOT=. --remap-path-prefix=$SRC=."
+OUT="$ROOT/wheelhouse"; rm -rf "$OUT" "$ROOT/dist"; mkdir -p "$OUT" "$ROOT/dist"
+fail=0
+
+# bdist TAG RUSTFLAGS [VAR=value ...]: one cp311-abi3 wheel into wheelhouse/
+bdist() {
+  local tag="$1" flags="$2"; shift 2
+  rm -rf "$SRC/build"
+  (cd "$SRC" && env "$@" RUSTFLAGS="$REMAP $flags" _PYTHON_HOST_PLATFORM="$tag" python setup.py -q bdist_wheel -d "$OUT")
+}
+
+# setuptools-rust gives a cross-built extension the host suffix, but Windows imports only .pyd
+pyd() {
+  local tmp="$TMP/pyd" dir f; rm -rf "$tmp"; mkdir "$tmp"
+  python -m wheel unpack "$1" -d "$tmp" >/dev/null
+  dir="$(echo "$tmp"/qlay-*)"
+  for f in "$dir"/qlay/_core*.abi3.so; do mv "$f" "${f%.abi3.so}.pyd"; done
+  rm "$1"; python -m wheel pack "$dir" -d "$OUT" >/dev/null
+}
+
+export MACOSX_DEPLOYMENT_TARGET=11.0
+# -S: ld otherwise keeps the object paths of the build in the symbol table (the Cargo.toml strip setting cannot be used)
+bdist macosx-11.0-arm64 "-C link-arg=-Wl,-S" || fail=1
+bdist macosx-11.0-x86_64 "-C link-arg=-Wl,-S" ARCHFLAGS="-arch x86_64" CARGO_BUILD_TARGET=x86_64-apple-darwin || fail=1
+if [ -x "$MINGW/x86_64-w64-mingw32-clang" ]; then
+  for a in x86_64:amd64 aarch64:arm64; do
+    plat="${a#*:}"; a="${a%%:*}"; t="${a}_pc_windows_gnullvm"
+    export "CC_$t=$MINGW/$a-w64-mingw32-clang" "CXX_$t=$MINGW/$a-w64-mingw32-clang++" "AR_$t=$MINGW/$a-w64-mingw32-ar"
+    export "CARGO_TARGET_$(echo "$t" | tr '[:lower:]' '[:upper:]')_LINKER=$MINGW/$a-w64-mingw32-clang"
+    # crt-static links libunwind into the core: Windows has no libunwind.dll
+    { bdist "win-$plat" "-C target-feature=+crt-static" CARGO_BUILD_TARGET="$a-pc-windows-gnullvm" &&
+      pyd "$OUT"/qlay-*-win_"$plat".whl; } || fail=1
+  done
+else
+  echo "!! Windows wheels need llvm-mingw in $MINGW (set LLVM_MINGW)" >&2; fail=1
+fi
+
+# Linux x86-64 and arm64 in manylinux containers; each container runs the same smoke test
+if eng=$(for e in docker podman; do "$e" info >/dev/null 2>&1 && { echo "$e"; break; }; done) && [ -n "$eng" ]; then
+  uv pip install -q --python "$TMP/venv/bin/python" cibuildwheel
+  export CIBW_BUILD="cp311-*" CIBW_SKIP="*-musllinux* *-win32 *_i686 pp*" CIBW_CONTAINER_ENGINE="$eng"
+  export CIBW_MANYLINUX_X86_64_IMAGE=manylinux_2_28 CIBW_MANYLINUX_AARCH64_IMAGE=manylinux_2_28
+  export CIBW_TEST_REQUIRES="numpy matplotlib" CIBW_TEST_SOURCES="tools/build/smoke.py" CIBW_TEST_COMMAND="python tools/build/smoke.py"
+  export CIBW_BEFORE_ALL_LINUX="curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable"
+  export CIBW_ENVIRONMENT_LINUX='PATH="$HOME/.cargo/bin:$PATH" PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1'
+  for a in x86_64 aarch64; do (cd "$SRC" && cibuildwheel --platform linux --archs "$a" --output-dir "$OUT" .) || fail=1; done
+else
+  echo "!! no container engine (docker or podman): Linux wheels NOT built" >&2
+fi
+(cd "$SRC" && python setup.py -q sdist -d "$ROOT/dist") || fail=1
+
+# every wheel the build owes must exist
+for t in macosx_11_0_arm64 macosx_11_0_x86_64 win_amd64 win_arm64; do
+  ls "$OUT"/*-"$t".whl >/dev/null 2>&1 || { echo "!! no $t wheel" >&2; fail=1; }
+done
+
+# nothing of this machine inside any wheel or the sdist
+for w in "$OUT"/*.whl "$ROOT"/dist/*.tar.gz; do
+  rm -rf "$TMP/x"; mkdir "$TMP/x"
+  case "$w" in *.whl) unzip -q "$w" -d "$TMP/x" ;; *) tar -xzf "$w" -C "$TMP/x" ;; esac
+  if grep -rlaF -e "$HOME" -e "/$(id -un)/" -e "\\$(id -un)\\" "$TMP/x"; then echo "!! $w holds a path of this machine (its home folder or a folder named for its user)" >&2; fail=1; fi
+done
+
+# install the sdist, and each wheel that can run here, in a new environment and test it
+case "$(uname -m)" in arm64|aarch64) here=arm64 ;; *) here=x86_64 ;; esac
+for w in "$ROOT"/dist/*.tar.gz "$OUT"/*macosx*"$here"*.whl; do
+  [ -e "$w" ] || continue
+  env="$TMP/env-$(basename "$w")"; uv venv -q --python 3.11 "$env"
+  uv pip install -q --python "$env/bin/python" "$w" numpy matplotlib qutip
+  (cd "$TMP" && "$env/bin/python" -I "$ROOT/tools/build/smoke.py" "$ROOT/tests/test_core.py") || { echo "!! $w failed its test" >&2; fail=1; continue; }
+  echo "ok    $w" >&2
+done
+echo ">> built (not uploaded):" >&2; ls -1 "$OUT"/*.whl "$ROOT"/dist/* >&2
+[ $fail = 0 ] || { echo "!! the build failed" >&2; exit 1; }

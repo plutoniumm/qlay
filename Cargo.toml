@@ -1,0 +1,35 @@
+# crates/core    the program, states and the CPU (no Python, no GPU)
+# crates/gpu     the same numbers on a GPU
+# crates/<name>  one engine each. Engines never depend on each other
+# crates/py      the one Python extension, qlay._core
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+qlay-core = { path = "crates/core" }
+qlay-gpu = { path = "crates/gpu" }
+num-complex = "0.4"
+rayon = "1"
+faer = "0.24"
+# abi3-py311: one wheel per platform for every Python >= 3.11
+pyo3 = { version = "0.30", features = ["abi3-py311", "extension-module"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+# no strip: rustc's strip leaves macOS symbol strings misaligned, which macOS 27 refuses to load
+strip = false
+
+# tests run on this one, and engines are far too slow without it. Never benchmark it
+[profile.dev]
+opt-level = 3
+
+# wgpu's debug checks make every kernel compile crawl
+[profile.dev.package.wgpu-types]
+debug-assertions = false

@@ -1,0 +1,21 @@
+[package]
+name = "qlay-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+qlay-core.workspace = true
+qlay-gpu.workspace = true
+pyo3.workspace = true
+faer.workspace = true
+qlay-flow = { path = "../flow" }
+qlay-hier = { path = "../hier" }
+qlay-jump = { path = "../jump" }
+qlay-solve = { path = "../solve" }
+qlay-watch = { path = "../watch" }
+qlay-wigner = { path = "../wigner" }

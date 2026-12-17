@@ -1,0 +1,16 @@
+[package]
+name = "qlay-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qlay-core.workspace = true
+rayon.workspace = true
+
+# CUDA needs no toolkit to build: the driver and NVRTC load at run time
+[target.'cfg(target_os = "macos")'.dependencies]
+cubecl = { version = "=0.10.0", default-features = false, features = ["wgpu", "stdlib"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+cubecl = { version = "=0.10.0", default-features = false, features = ["cuda", "wgpu", "stdlib"] }

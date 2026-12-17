@@ -1,0 +1,31 @@
+.DS_Store
+# build
+target/
+dist/
+/build/
+wheelhouse/
+*.egg-info/
+qlay/_core*.so
+qlay/_core*.pyd
+qlay/_core.py
+.llvm-mingw/
+.emsdk/
+# python
+.venv/
+__pycache__/
+*.py[cod]
+# docs
+docs/node_modules/
+docs/.cache/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+docs/api/
+# local
+CLAUDE.md
+.env
+.vscode/
+.superpowers/
+notes/
+# helpers for building qlay, not part of it
+/scripts
+/.worktrees/
