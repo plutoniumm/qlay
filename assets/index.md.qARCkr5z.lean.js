@@ -1,0 +1,1 @@
+import{_ as s,o as e,c as i,a2 as a}from"./chunks/framework.DLycUwUL.js";const d=JSON.parse('{"title":"qlay","description":"","frontmatter":{},"headers":[],"relativePath":"index.md","filePath":"index.md"}'),n={name:"index.md"};function l(t,A,r,h,f,p){return e(),i("div",null,[...A[0]||(A[0]=[a("",8)])])}const k=s(n,[["render",l]]);export{d as __pageData,k as default};
